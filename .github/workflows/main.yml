@@ -78,46 +78,62 @@ jobs:
           if [ ! -f "$PROJECT_ROOT/app/google-services.json" ]; then
             echo "WARNING: app/google-services.json not found."
           fi
+
       - name: Patch missing generated drawables
         shell: bash
         run: |
           set -euo pipefail
-          RES_DRAWABLE="$PROJECT_ROOT/app/src/main/res/drawable"
-          mkdir -p "$RES_DRAWABLE"
-
           python3 - <<'PY'
-          import base64, os
+          import base64, os, re
+
           root = os.environ["PROJECT_ROOT"]
-          png = base64.b64decode(
+
+          # 1) إنشاء PNG صالح للأيقونة المفقودة في drawable
+          drawable_dir = os.path.join(root, "app", "src", "main", "res", "drawable")
+          os.makedirs(drawable_dir, exist_ok=True)
+          png_bytes = base64.b64decode(
               "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
           )
-          out = os.path.join(root, "app/src/main/res/drawable/bioassay_app_icon_1798117125918.png")
-          with open(out, "wb") as f:
-              f.write(png)
+          icon_path = os.path.join(drawable_dir, "bioassay_app_icon_1798117125918.png")
+          with open(icon_path, "wb") as f:
+              f.write(png_bytes)
+
+          # 2) استخراج namespace / applicationId الحقيقي لاستيراد R الصحيح
+          r_pkg = "com.aistudio.bioassaylab.kvtpmq"
+          gradle_kts = os.path.join(root, "app", "build.gradle.kts")
+          if os.path.exists(gradle_kts):
+              content = open(gradle_kts, encoding="utf-8", errors="ignore").read()
+              m = re.search(r'(?:namespace|applicationId)\s*=\s*"([^"]+)"', content)
+              if m:
+                  r_pkg = m.group(1)
+
+          # 3) تحديد حزمة الشاشات الفعلية من AssayCalculatorScreen.kt إن وجدت
+          screen_pkg = "com.example.ui.screens"
+          calc_file = os.path.join(
+              root, "app", "src", "main", "java", "com", "example", "ui", "screens", "AssayCalculatorScreen.kt"
+          )
+          if os.path.exists(calc_file):
+              calc_text = open(calc_file, encoding="utf-8", errors="ignore").read()
+              m_pkg = re.search(r'^\s*package\s+([A-Za-z0-9_.]+)', calc_text, re.M)
+              if m_pkg:
+                  screen_pkg = m_pkg.group(1)
+
+          shim_dir = os.path.join(root, "app", "src", "main", "java", *screen_pkg.split("."))
+          os.makedirs(shim_dir, exist_ok=True)
+          shim_code = (
+              f"package {screen_pkg}\n\n"
+              "import androidx.annotation.DrawableRes\n"
+              f"import {r_pkg}.R\n\n"
+              "@get:DrawableRes\n"
+              "val img_elisa_reader_guide_1798117128641: Int\n"
+              "    get() = R.drawable.ic_launcher_foreground\n\n"
+              "@get:DrawableRes\n"
+              "val img_assay_hero_1798117128737: Int\n"
+              "    get() = R.drawable.ic_launcher_foreground\n"
+          )
+          with open(os.path.join(shim_dir, "MissingDrawablesShim.kt"), "w", encoding="utf-8") as f:
+              f.write(shim_code)
           PY
-
-          PKG="com.example"
-          if [ -f "$PROJECT_ROOT/app/build.gradle.kts" ]; then
-            PARSED_PKG=$(grep -oE '(namespace|applicationId)[[:space:]]*=[[:space:]]*"[^"]+"' "$PROJECT_ROOT/app/build.gradle.kts" | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' || true)
-            [ -n "$PARSED_PKG" ] && PKG="$PARSED_PKG"
-          fi
-
-          SCREENS_DIR="$PROJECT_ROOT/app/src/main/java/com/example/ui/screens"
-          mkdir -p "$SCREENS_DIR"
-          cat > "$SCREENS_DIR/MissingDrawablesShim.kt" <<EOF
-          package com.example.ui.screens
-
-          import androidx.annotation.DrawableRes
-          import ${PKG}.R
-
-          @get:DrawableRes
-          val img_elisa_reader_guide_1798117128641: Int
-              get() = R.drawable.ic_launcher_foreground
-
-          @get:DrawableRes
-          val img_assay_hero_1798117128737: Int
-              get() = R.drawable.ic_launcher_foreground
-          EOF
 
       - name: Assemble Debug APK
         shell: bash
@@ -139,4 +155,3 @@ jobs:
           name: BioAssay-Lab-debug-apk
           path: /tmp/apk-out/*.apk
           if-no-files-found: error
-description: 
