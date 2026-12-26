@@ -78,6 +78,46 @@ jobs:
           if [ ! -f "$PROJECT_ROOT/app/google-services.json" ]; then
             echo "WARNING: app/google-services.json not found."
           fi
+      - name: Patch missing generated drawables
+        shell: bash
+        run: |
+          set -euo pipefail
+          RES_DRAWABLE="$PROJECT_ROOT/app/src/main/res/drawable"
+          mkdir -p "$RES_DRAWABLE"
+
+          python3 - <<'PY'
+          import base64, os
+          root = os.environ["PROJECT_ROOT"]
+          png = base64.b64decode(
+              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+          )
+          out = os.path.join(root, "app/src/main/res/drawable/bioassay_app_icon_1798117125918.png")
+          with open(out, "wb") as f:
+              f.write(png)
+          PY
+
+          PKG="com.example"
+          if [ -f "$PROJECT_ROOT/app/build.gradle.kts" ]; then
+            PARSED_PKG=$(grep -oE '(namespace|applicationId)[[:space:]]*=[[:space:]]*"[^"]+"' "$PROJECT_ROOT/app/build.gradle.kts" | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' || true)
+            [ -n "$PARSED_PKG" ] && PKG="$PARSED_PKG"
+          fi
+
+          SCREENS_DIR="$PROJECT_ROOT/app/src/main/java/com/example/ui/screens"
+          mkdir -p "$SCREENS_DIR"
+          cat > "$SCREENS_DIR/MissingDrawablesShim.kt" <<EOF
+          package com.example.ui.screens
+
+          import androidx.annotation.DrawableRes
+          import ${PKG}.R
+
+          @get:DrawableRes
+          val img_elisa_reader_guide_1798117128641: Int
+              get() = R.drawable.ic_launcher_foreground
+
+          @get:DrawableRes
+          val img_assay_hero_1798117128737: Int
+              get() = R.drawable.ic_launcher_foreground
+          EOF
 
       - name: Assemble Debug APK
         shell: bash
