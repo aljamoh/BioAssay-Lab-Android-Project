@@ -84,11 +84,10 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import base64, os, re
+          import base64, glob, os, re
 
           root = os.environ["PROJECT_ROOT"]
 
-          # 1) إنشاء PNG صالح للأيقونة المفقودة في drawable
           drawable_dir = os.path.join(root, "app", "src", "main", "res", "drawable")
           os.makedirs(drawable_dir, exist_ok=True)
           png_bytes = base64.b64decode(
@@ -97,42 +96,50 @@ jobs:
           icon_path = os.path.join(drawable_dir, "bioassay_app_icon_1798117125918.png")
           with open(icon_path, "wb") as f:
               f.write(png_bytes)
+          print("Wrote:", icon_path)
 
-          # 2) استخراج namespace / applicationId الحقيقي لاستيراد R الصحيح
-          r_pkg = "com.aistudio.bioassaylab.kvtpmq"
+          r_pkg = None
           gradle_kts = os.path.join(root, "app", "build.gradle.kts")
           if os.path.exists(gradle_kts):
               content = open(gradle_kts, encoding="utf-8", errors="ignore").read()
-              m = re.search(r'(?:namespace|applicationId)\s*=\s*"([^"]+)"', content)
+              m = re.search(r'namespace\s*=\s*"([^"]+)"', content) or re.search(r'applicationId\s*=\s*"([^"]+)"', content)
               if m:
                   r_pkg = m.group(1)
+          print("Detected R package:", r_pkg)
 
-          # 3) تحديد حزمة الشاشات الفعلية من AssayCalculatorScreen.kt إن وجدت
-          screen_pkg = "com.example.ui.screens"
-          calc_file = os.path.join(
-              root, "app", "src", "main", "java", "com", "example", "ui", "screens", "AssayCalculatorScreen.kt"
-          )
-          if os.path.exists(calc_file):
-              calc_text = open(calc_file, encoding="utf-8", errors="ignore").read()
-              m_pkg = re.search(r'^\s*package\s+([A-Za-z0-9_.]+)', calc_text, re.M)
-              if m_pkg:
-                  screen_pkg = m_pkg.group(1)
+          targets = ("img_elisa_reader_guide_1798117128641", "img_assay_hero_1798117128737")
+          packages = set()
+          for kt_file in glob.glob(os.path.join(root, "app", "src", "**", "*.kt"), recursive=True):
+              if os.path.basename(kt_file) == "MissingDrawablesShim.kt":
+                  continue
+              txt = open(kt_file, encoding="utf-8", errors="ignore").read()
+              if any(t in txt for t in targets):
+                  m_pkg = re.search(r'^\s*package\s+([A-Za-z0-9_.]+)', txt, re.M)
+                  if m_pkg:
+                      packages.add(m_pkg.group(1))
 
-          shim_dir = os.path.join(root, "app", "src", "main", "java", *screen_pkg.split("."))
-          os.makedirs(shim_dir, exist_ok=True)
-          shim_code = (
-              f"package {screen_pkg}\n\n"
-              "import androidx.annotation.DrawableRes\n"
-              f"import {r_pkg}.R\n\n"
-              "@get:DrawableRes\n"
-              "val img_elisa_reader_guide_1798117128641: Int\n"
-              "    get() = R.drawable.ic_launcher_foreground\n\n"
-              "@get:DrawableRes\n"
-              "val img_assay_hero_1798117128737: Int\n"
-              "    get() = R.drawable.ic_launcher_foreground\n"
-          )
-          with open(os.path.join(shim_dir, "MissingDrawablesShim.kt"), "w", encoding="utf-8") as f:
-              f.write(shim_code)
+          if not packages:
+              packages.add("com.example.ui.screens")
+
+          r_import = f"import {r_pkg}.R\n" if r_pkg else ""
+          for pkg in sorted(packages):
+              out_dir = os.path.join(root, "app", "src", "main", "java", *pkg.split("."))
+              os.makedirs(out_dir, exist_ok=True)
+              shim_path = os.path.join(out_dir, "MissingDrawablesShim.kt")
+              shim = (
+                  f"package {pkg}\n\n"
+                  "import androidx.annotation.DrawableRes\n"
+                  f"{r_import}\n"
+                  "@get:DrawableRes\n"
+                  "val img_elisa_reader_guide_1798117128641: Int\n"
+                  "    get() = R.drawable.ic_launcher_foreground\n\n"
+                  "@get:DrawableRes\n"
+                  "val img_assay_hero_1798117128737: Int\n"
+                  "    get() = R.drawable.ic_launcher_foreground\n"
+              )
+              with open(shim_path, "w", encoding="utf-8") as f:
+                  f.write(shim)
+              print("Wrote shim:", shim_path)
           PY
 
       - name: Assemble Debug APK
