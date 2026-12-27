@@ -1,15 +1,125 @@
-name: Debug Workflow Path
+name: Build Android (Debug + Release + Tests)
 
 on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  check:
+  build:
+    name: Build & Test
     runs-on: ubuntu-latest
+    env:
+      HAS_KEYSTORE: ${{ secrets.KEYSTORE_BASE64 != '' }}
+
     steps:
-      - uses: actions/checkout@v4
-      - name: Inspect repository layout
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Resolve project directory and generate wrapper if missing
+        id: proj
+        shell: bash
         run: |
-          pwd
-          ls -la
-          find . -maxdepth 3 -name "gradlew" -o -name "build.gradle*" -o -name "settings.gradle*"
+          if [ -f "bioassay_project/settings.gradle" ] || [ -f "bioassay_project/settings.gradle.kts" ] || [ -f "bioassay_project/build.gradle" ] || [ -f "bioassay_project/build.gradle.kts" ]; then
+            PROJ_DIR="bioassay_project"
+          else
+            PROJ_DIR="."
+          fi
+          echo "dir=$PROJ_DIR" >> "$GITHUB_OUTPUT"
+
+          if [ ! -f "$PROJ_DIR/gradlew" ] || [ ! -f "$PROJ_DIR/gradle/wrapper/gradle-wrapper.jar" ] || [ ! -f "$PROJ_DIR/gradle/wrapper/gradle-wrapper.properties" ]; then
+            gradle wrapper --gradle-version 8.7 --distribution-type bin -p "$PROJ_DIR"
+          fi
+          chmod +x "$PROJ_DIR/gradlew"
+
+      - name: Create .env file
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PROJ_DIR: ${{ steps.proj.outputs.dir }}
+        run: |
+          if [ -n "$GEMINI_API_KEY" ]; then
+            printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" > "$PROJ_DIR/.env"
+          fi
+
+      # ==================== Unit Tests ====================
+      - name: Run Unit Tests
+        env:
+          PROJ_DIR: ${{ steps.proj.outputs.dir }}
+        run: |
+          "$PROJ_DIR/gradlew" -p "$PROJ_DIR" testDebugUnitTest --stacktrace
+
+      - name: Upload Test Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-results
+          path: ${{ steps.proj.outputs.dir }}/app/build/test-results/testDebugUnitTest/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      # ==================== Debug Build ====================
+      - name: Build Debug APK
+        env:
+          PROJ_DIR: ${{ steps.proj.outputs.dir }}
+        run: |
+          "$PROJ_DIR/gradlew" -p "$PROJ_DIR" assembleDebug --stacktrace
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: BioAssay-Lab-Debug-APK
+          path: ${{ steps.proj.outputs.dir }}/app/build/outputs/apk/debug/*.apk
+          retention-days: 14
+          if-no-files-found: ignore
+
+      # ==================== Release Build (Signed) ====================
+      - name: Decode Keystore
+        if: env.HAS_KEYSTORE == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          PROJ_DIR: ${{ steps.proj.outputs.dir }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > "$PROJ_DIR/my-upload-key.jks"
+
+      - name: Build Release APK
+        if: env.HAS_KEYSTORE == 'true'
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/${{ steps.proj.outputs.dir }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          PROJ_DIR: ${{ steps.proj.outputs.dir }}
+        run: |
+          "$PROJ_DIR/gradlew" -p "$PROJ_DIR" assembleRelease --stacktrace
+
+      - name: Upload Release APK
+        if: env.HAS_KEYSTORE == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: BioAssay-Lab-Release-APK
+          path: ${{ steps.proj.outputs.dir }}/app/build/outputs/apk/release/*.apk
+          retention-days: 30
+          if-no-files-found: ignore
+
+      - name: Cleanup Keystore
+        if: always()
+        env:
+          PROJ_DIR: ${{ steps.proj.outputs.dir }}
+        run: rm -f "$PROJ_DIR/my-upload-key.jks"
