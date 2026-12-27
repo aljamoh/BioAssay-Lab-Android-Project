@@ -7,10 +7,15 @@ on:
     branches: [ main, master ]
   workflow_dispatch:   # تشغيل يدوي
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: Build & Test
     runs-on: ubuntu-latest
+    env:
+      HAS_KEYSTORE: ${{ secrets.KEYSTORE_BASE64 != '' }}
 
     steps:
       - name: Checkout repository
@@ -27,19 +32,22 @@ jobs:
         uses: android-actions/setup-android@v3
 
       - name: Grant execute permission for gradlew
-        run: chmod +x ./gradlew
         working-directory: ./bioassay_project
+        run: chmod +x ./gradlew
 
       - name: Create .env file
-        run: |
-          echo "GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}" > .env
         working-directory: ./bioassay_project
-        continue-on-error: true
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -n "$GEMINI_API_KEY" ]; then
+            echo "GEMINI_API_KEY=$GEMINI_API_KEY" > .env
+          fi
 
       # ==================== Unit Tests ====================
       - name: Run Unit Tests
-        run: ./gradlew testDebugUnitTest --stacktrace
         working-directory: ./bioassay_project
+        run: ./gradlew testDebugUnitTest --stacktrace
 
       - name: Upload Test Results
         if: always()
@@ -52,8 +60,8 @@ jobs:
 
       # ==================== Debug Build ====================
       - name: Build Debug APK
-        run: ./gradlew assembleDebug --stacktrace
         working-directory: ./bioassay_project
+        run: ./gradlew assembleDebug --stacktrace
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
@@ -64,24 +72,33 @@ jobs:
 
       # ==================== Release Build (Signed) ====================
       - name: Decode Keystore
-        if: ${{ secrets.KEYSTORE_BASE64 }}
-        run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > my-upload-key.jks
+        if: env.HAS_KEYSTORE == 'true'
         working-directory: ./bioassay_project
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
 
       - name: Build Release APK
-        if: ${{ secrets.KEYSTORE_BASE64 }}
+        if: env.HAS_KEYSTORE == 'true'
+        working-directory: ./bioassay_project
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/bioassay_project/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew assembleRelease --stacktrace
-        working-directory: ./bioassay_project
 
       - name: Upload Release APK
-        if: ${{ secrets.KEYSTORE_BASE64 }}
+        if: env.HAS_KEYSTORE == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: BioAssay-Lab-Release-APK
           path: bioassay_project/app/build/outputs/apk/release/*.apk
           retention-days: 30
+          if-no-files-found: ignore
+
+      - name: Cleanup Keystore
+        if: always()
+        working-directory: ./bioassay_project
+        run: rm -f my-upload-key.jks
